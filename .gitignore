@@ -1,0 +1,29 @@
+# Visual Studio build outputs
+.vs/
+[Bb]in/
+[Oo]bj/
+x64/
+x86/
+Debug/
+Release/
+*.user
+*.VC.db
+*.VC.opendb
+*.suo
+*.ipch
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.dll
+*.exe
+
+# Logs and temp files
+*.log
+*.tmp
+*.bak
+
+# Frida/cache artifacts
+__pycache__/
+.cache/
