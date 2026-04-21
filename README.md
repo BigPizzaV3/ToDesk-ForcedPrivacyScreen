@@ -36,25 +36,44 @@ E:\Desktop\todesk
 │   ├── version/
 │   └── x64/
 ├── debug_privacy.js
-└── start_privacy_hook.ps1
+├── debug_privacy_new.js
+├── start_privacy_hook.ps1
+└── start_privacy_hook_new.ps1
 ```
 
 ### 文件说明
 
 #### `debug_privacy.js`
-Frida 分析/验证脚本。
+旧版 ToDesk 的 Frida 分析/验证脚本。
 
 用于：
-- Hook ToDesk 隐私屏相关函数
+- Hook 旧版 ToDesk 隐私屏相关函数
 - 验证 `privacy_screen`、`image_url`、`md5`、`currentMode` 等状态变化
-- 验证 `GetBuild`、`GetOsClass`、`ShowImage`、`CScreenUpdater::decide` 等关键路径
+- 验证旧版 `GetBuild`、`GetOsClass`、`ShowImage`、`CScreenUpdater::decide` 等关键路径
+
+#### `debug_privacy_new.js`
+新版 ToDesk 的 Frida 分析/验证脚本。
+
+已按新版真实地址与偏移更新，当前主要用于：
+- 验证新版 `GetOsClass`、`GetBuild`、`ShowImage`
+- 验证新版 `CScreenUpdater::decide`
+- 验证新版 `CLocalSession::timer dispatch`
+- 验证新版 `SendClosePrivacy`
+- 在 DLL 更新前，先快速确认新版逻辑是否仍可被强制拉起
 
 #### `start_privacy_hook.ps1`
-PowerShell 启动脚本。
+旧版 PowerShell 启动脚本。
 
 用于：
 - 自动轮询 ToDesk 视频会话进程
-- 找到带 `--isVideoSession=true` 的进程后自动注入 Frida 脚本
+- 找到带 `--isVideoSession=true` 的进程后自动注入旧版 Frida 脚本
+
+#### `start_privacy_hook_new.ps1`
+新版 PowerShell 启动脚本。
+
+用于：
+- 自动轮询 `--isVideoSession=true` 视频会话进程
+- 自动注入 `debug_privacy_new.js`
 
 #### `AheadLibEx_version`
 基于 AheadLibEx 生成的 `version.dll` 劫持工程。
@@ -144,23 +163,25 @@ Frida 方案已用于前期验证，主要证明：
 
 ## Frida 用法
 
-### 1. 启动等待注入脚本
+### 旧版脚本
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "E:\Desktop\todesk\start_privacy_hook.ps1"
 ```
 
-### 2. 作用
-该脚本会持续轮询：
+### 新版脚本
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "E:\Desktop\todesk\start_privacy_hook_new.ps1"
+```
+
+### 作用
+脚本会持续轮询：
 
 - 进程名为 `ToDesk.exe`
 - 命令行包含 `--isVideoSession=true`
 
-一旦找到目标视频会话进程，会执行：
-
-```powershell
-frida -p <PID> -l "E:\Desktop\todesk\debug_privacy.js"
-```
+一旦找到目标视频会话进程，会自动注入对应版本的 Frida 脚本。
 
 ---
 
@@ -228,6 +249,39 @@ Get-Content "C:\ProgramData\ToDesk\todesk_aheadlibex_version.log" -Tail 200
 
 ---
 
+## 版本感知与 sig 表
+
+当前 DLL 已支持：
+
+- 读取宿主 `ToDesk.exe` 文件版本
+- 按版本选择不同 sig 表与对象偏移
+
+当前策略：
+
+- **版本 >= 4.8.8.1**
+  - 使用新版 sig 表
+  - 使用新版对象偏移
+- **低于该版本**
+  - 使用旧版 sig 表
+  - 使用旧版对象偏移
+
+当前涉及的目标包括：
+
+- `GetOsClass`
+- `GetBuild`
+- `ShowImage`
+- `CScreenUpdater::decide`
+- `CLocalSession::timer`
+- `SendClosePrivacy`
+
+这样做的好处是：
+
+- 对新旧版本都能维持兼容
+- 新版升级后可以通过新增 sig 表继续扩展
+- 不完全依赖单一固定偏移
+
+---
+
 ## 注意事项
 
 1. `--isVideoSession=true` 进程通常由 **SYSTEM** 用户创建
@@ -260,7 +314,7 @@ C:\Windows\System32\version.dll
 - 清理调试日志，生成精简版 `version_x64.c`
 - 将 Hook 安装改成更稳健的 trampoline / MinHook 风格实现
 - 将短字符串 `a / b`、偏移和日志开关做成配置项
-- 按版本维护不同的特征码集合
+- 继续维护更多版本的 sig 表
 - 对视频会话子进程做更细的阶段化日志
 
 ---
