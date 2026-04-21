@@ -23,7 +23,17 @@ Release/
 *.log
 *.tmp
 *.bak
+.__sigblock.tmp
 
 # Frida/cache artifacts
 __pycache__/
 .cache/
+
+# Reverse-engineering artifacts
+exe/
+*.i64
+*.id0
+*.id1
+*.id2
+*.nam
+*.til

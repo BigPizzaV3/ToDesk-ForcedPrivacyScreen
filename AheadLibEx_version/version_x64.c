@@ -9,6 +9,7 @@
 #include <winnt.h>
 #include <shlwapi.h>
 
+#pragma comment(lib, "Version.lib")
 #pragma comment(lib, "Shlwapi.lib")
 
 #ifdef UNREFERENCED_PARAMETER
@@ -151,23 +152,254 @@ static PBYTE find_pattern(MODULE_RANGE_T range, const BYTE* pattern, LPCSTR mask
     return NULL;
 }
 
-static BYTE PATTERN_GET_OS_CLASS[] = { 0x48,0x81,0xEC,0x58,0x01,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4 };
-static CHAR MASK_GET_OS_CLASS[] = "xxxxxxxxxx????xxx";
+#define TDESK_VER_MAJOR 4
+#define TDESK_VER_MINOR 8
+#define TDESK_VER_PATCH 8
+#define TDESK_VER_BUILD 1
 
-static BYTE PATTERN_GET_BUILD[] = { 0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x81,0xEC,0x60,0x01,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4,0x48 };
-static CHAR MASK_GET_BUILD[] = "xxxxxxxxxxxxxxxx????xxxx";
+typedef struct TDESK_VERSION_T {
+    DWORD major;
+    DWORD minor;
+    DWORD patch;
+    DWORD build;
+    BOOL valid;
+} TDESK_VERSION_T;
 
-static BYTE PATTERN_SHOW_IMAGE[] = { 0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x81,0xEC,0x80,0x00,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4 };
-static CHAR MASK_SHOW_IMAGE[] = "xxxxxxxxxxxxxxxxxxxxxxxxx????xxx";
+typedef struct INLINE_HOOK_T {
+    BYTE original[32];
+    PBYTE target;
+    SIZE_T overwrite;
+} INLINE_HOOK_T;
 
-static BYTE PATTERN_DECIDE_SCREEN_UPDATER[] = { 0x48,0x89,0x5C,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33 };
-static CHAR MASK_DECIDE_SCREEN_UPDATER[] = "xxxxxxxxxxxxxxxxxxxxxxxxxx????xx";
+typedef struct MSVC_STRING_SMALL_T {
+    union {
+        CHAR inline_buf[16];
+        CHAR* heap_ptr;
+    } storage;
+    ULONGLONG size;
+    ULONGLONG capacity;
+} MSVC_STRING_SMALL_T;
 
-static BYTE PATTERN_LOCAL_TIMER[] = { 0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4,0x48,0x89,0x45 };
-static CHAR MASK_LOCAL_TIMER[] = "xxxxxxxxxxxxxxxxxxxxxx????xxxxxx";
+static TDESK_VERSION_T g_host_version = { 0 };
+static BOOL g_use_new_layout = FALSE;
 
-static BYTE PATTERN_SEND_CLOSE[] = { 0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x55,0x57,0x41,0x56,0x48,0x8D,0xAC,0x24,0xB0,0xF9,0xFF,0xFF,0x48,0x81,0xEC,0x50,0x07,0x00,0x00,0x48,0x8B,0x05 };
-static CHAR MASK_SEND_CLOSE[] = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+static BYTE PATTERN_GET_OS_CLASS_OLD[] = { 0x48,0x81,0xEC,0x58,0x01,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4 };
+static CHAR MASK_GET_OS_CLASS_OLD[] = "xxxxxxxxxx????xxx";
+static BYTE PATTERN_GET_BUILD_OLD[] = { 0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x81,0xEC,0x60,0x01,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4,0x48 };
+static CHAR MASK_GET_BUILD_OLD[] = "xxxxxxxxxxxxxxxx????xxxx";
+static BYTE PATTERN_SHOW_IMAGE_OLD[] = { 0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x81,0xEC,0x80,0x00,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4 };
+static CHAR MASK_SHOW_IMAGE_OLD[] = "xxxxxxxxxxxxxxxxxxxxxxxxx????xxx";
+static BYTE PATTERN_DECIDE_SCREEN_UPDATER_OLD[] = { 0x48,0x89,0x5C,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33 };
+static CHAR MASK_DECIDE_SCREEN_UPDATER_OLD[] = "xxxxxxxxxxxxxxxxxxxxxxxxxx????xx";
+static BYTE PATTERN_LOCAL_TIMER_OLD[] = { 0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4,0x48,0x89,0x45 };
+static CHAR MASK_LOCAL_TIMER_OLD[] = "xxxxxxxxxxxxxxxxxxxxxx????xxxxxx";
+static BYTE PATTERN_SEND_CLOSE_OLD[] = { 0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x55,0x57,0x41,0x56,0x48,0x8D,0xAC,0x24,0xB0,0xF9,0xFF,0xFF,0x48,0x81,0xEC,0x50,0x07,0x00,0x00,0x48,0x8B,0x05 };
+static CHAR MASK_SEND_CLOSE_OLD[] = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+
+static BYTE PATTERN_GET_OS_CLASS_NEW[] = { 0x48,0x81,0xEC,0x58,0x01,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4,0x48,0x89,0x84,0x24,0x40,0x01,0x00,0x00,0x48,0x8D,0x4C,0x24,0x20,0xC7,0x44 };
+static CHAR MASK_GET_OS_CLASS_NEW[] = "xxxxxxxxxx????xxxxxxxxxxxxxxxxxx";
+static BYTE PATTERN_GET_BUILD_NEW[] = { 0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x81,0xEC,0x60,0x01,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4,0x48,0x89,0x84,0x24,0x50,0x01,0x00,0x00,0x48 };
+static CHAR MASK_GET_BUILD_NEW[] = "xxxxxxxxxxxxxxxx????xxxxxxxxxxxx";
+static BYTE PATTERN_SHOW_IMAGE_NEW[] = { 0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x81,0xEC,0x80,0x00,0x00,0x00,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4 };
+static CHAR MASK_SHOW_IMAGE_NEW[] = "xxxxxxxxxxxxxxxxxxxxxxxxx????xxx";
+static BYTE PATTERN_DECIDE_SCREEN_UPDATER_NEW[] = { 0x48,0x89,0x5C,0x24,0x10,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33 };
+static CHAR MASK_DECIDE_SCREEN_UPDATER_NEW[] = "xxxxxxxxxxxxxxxxxxxxxxxxxx????xx";
+static BYTE PATTERN_LOCAL_TIMER_NEW[] = { 0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8B,0xEC,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0x00,0x00,0x00,0x00,0x48,0x33,0xC4,0x48,0x89,0x45 };
+static CHAR MASK_LOCAL_TIMER_NEW[] = "xxxxxxxxxxxxxxxxxxxxxx????xxxxxx";
+static BYTE PATTERN_SEND_CLOSE_NEW[] = { 0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x55,0x57,0x41,0x56,0x48,0x8D,0xAC,0x24,0xB0,0xF9,0xFF,0xFF,0x48,0x81,0xEC,0x50,0x07,0x00,0x00,0x48,0x8B,0x05 };
+static CHAR MASK_SEND_CLOSE_NEW[] = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+
+static const BYTE* ACTIVE_PATTERN_GET_OS_CLASS = NULL;
+static LPCSTR ACTIVE_MASK_GET_OS_CLASS = NULL;
+static SIZE_T ACTIVE_LEN_GET_OS_CLASS = 0;
+static DWORD ACTIVE_RVA_GET_OS_CLASS = 0;
+static const BYTE* ACTIVE_PATTERN_GET_BUILD = NULL;
+static LPCSTR ACTIVE_MASK_GET_BUILD = NULL;
+static SIZE_T ACTIVE_LEN_GET_BUILD = 0;
+static DWORD ACTIVE_RVA_GET_BUILD = 0;
+static const BYTE* ACTIVE_PATTERN_SHOW_IMAGE = NULL;
+static LPCSTR ACTIVE_MASK_SHOW_IMAGE = NULL;
+static SIZE_T ACTIVE_LEN_SHOW_IMAGE = 0;
+static DWORD ACTIVE_RVA_SHOW_IMAGE = 0;
+static const BYTE* ACTIVE_PATTERN_DECIDE = NULL;
+static LPCSTR ACTIVE_MASK_DECIDE = NULL;
+static SIZE_T ACTIVE_LEN_DECIDE = 0;
+static DWORD ACTIVE_RVA_DECIDE = 0;
+static const BYTE* ACTIVE_PATTERN_LOCAL_TIMER = NULL;
+static LPCSTR ACTIVE_MASK_LOCAL_TIMER = NULL;
+static SIZE_T ACTIVE_LEN_LOCAL_TIMER = 0;
+static DWORD ACTIVE_RVA_LOCAL_TIMER = 0;
+static const BYTE* ACTIVE_PATTERN_SEND_CLOSE = NULL;
+static LPCSTR ACTIVE_MASK_SEND_CLOSE = NULL;
+static SIZE_T ACTIVE_LEN_SEND_CLOSE = 0;
+static DWORD ACTIVE_RVA_SEND_CLOSE = 0;
+
+static DWORD ACTIVE_OFF_CURRENT_MODE = 0x158;
+static DWORD ACTIVE_OFF_DIRTY_FLAG = 0x21;
+static DWORD ACTIVE_OFF_SESSION_PRIVACY = 0x2A0;
+static DWORD ACTIVE_OFF_SESSION_URL = 0x3B0;
+static DWORD ACTIVE_OFF_SESSION_MD5 = 0x3D0;
+static DWORD ACTIVE_OFF_SCREEN_UPDATER = 0x140;
+static DWORD ACTIVE_OFF_BLOCK_INPUT = 0x229;
+static DWORD ACTIVE_OFF_UPDATER_URL = 0x268;
+static DWORD ACTIVE_OFF_UPDATER_MD5 = 0x288;
+
+static INT (__fastcall *g_original_get_os_class)(VOID) = NULL;
+static CHAR (__fastcall *g_original_get_build)(UINT* out_build) = NULL;
+static unsigned __int8 (__fastcall *g_original_show_image)(PVOID exec_obj, PVOID url, PVOID md5) = NULL;
+static CHAR (__fastcall *g_original_local_timer)(PVOID session, PVOID event_obj) = NULL;
+static VOID (__fastcall *g_original_send_close)(PVOID session) = NULL;
+static UINT (__fastcall *g_decide_screen_updater)(PVOID updater, INT state, PVOID url, PVOID md5) = NULL;
+
+static INLINE_HOOK_T g_build_hook = { 0 };
+static INLINE_HOOK_T g_os_class_hook = { 0 };
+static INLINE_HOOK_T g_show_image_hook = { 0 };
+static INLINE_HOOK_T g_local_timer_hook = { 0 };
+static INLINE_HOOK_T g_send_close_hook = { 0 };
+
+static HMODULE g_origin_module_handle = NULL;
+
+static TDESK_VERSION_T query_host_version(VOID)
+{
+    TDESK_VERSION_T out = { 0 };
+    CHAR exe_path[MAX_PATH] = { 0 };
+    DWORD handle = 0;
+    DWORD size = 0;
+    VOID* data = NULL;
+    VS_FIXEDFILEINFO* ffi = NULL;
+    UINT ffi_len = 0;
+
+    GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+    size = GetFileVersionInfoSizeA(exe_path, &handle);
+    if (!size)
+        return out;
+
+    data = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+    if (!data)
+        return out;
+
+    if (GetFileVersionInfoA(exe_path, 0, size, data) &&
+        VerQueryValueA(data, "\\", (LPVOID*)&ffi, &ffi_len) &&
+        ffi && ffi_len >= sizeof(VS_FIXEDFILEINFO))
+    {
+        out.major = HIWORD(ffi->dwFileVersionMS);
+        out.minor = LOWORD(ffi->dwFileVersionMS);
+        out.patch = HIWORD(ffi->dwFileVersionLS);
+        out.build = LOWORD(ffi->dwFileVersionLS);
+        out.valid = TRUE;
+    }
+
+    HeapFree(GetProcessHeap(), 0, data);
+    return out;
+}
+
+static VOID log_host_version(TDESK_VERSION_T v)
+{
+    CHAR line[128] = { 0 };
+    if (!v.valid)
+    {
+        log_line("host_version: unavailable");
+        return;
+    }
+    wsprintfA(line, "host_version: %u.%u.%u.%u", v.major, v.minor, v.patch, v.build);
+    log_line(line);
+}
+
+static BOOL is_version_at_least(TDESK_VERSION_T v, DWORD major, DWORD minor, DWORD patch, DWORD build)
+{
+    if (!v.valid) return FALSE;
+    if (v.major != major) return v.major > major;
+    if (v.minor != minor) return v.minor > minor;
+    if (v.patch != patch) return v.patch > patch;
+    return v.build >= build;
+}
+
+static BOOL is_new_supported_version(TDESK_VERSION_T v)
+{
+    return is_version_at_least(v, TDESK_VER_MAJOR, TDESK_VER_MINOR, TDESK_VER_PATCH, TDESK_VER_BUILD);
+}
+
+static VOID init_active_signature_set(VOID)
+{
+    g_host_version = query_host_version();
+    log_host_version(g_host_version);
+    g_use_new_layout = is_new_supported_version(g_host_version);
+
+    if (g_use_new_layout)
+    {
+        log_line("selected_sigset: 4.8.8.1 (new)");
+        ACTIVE_PATTERN_GET_OS_CLASS = PATTERN_GET_OS_CLASS_NEW;
+        ACTIVE_MASK_GET_OS_CLASS = MASK_GET_OS_CLASS_NEW;
+        ACTIVE_LEN_GET_OS_CLASS = sizeof(PATTERN_GET_OS_CLASS_NEW);
+        ACTIVE_RVA_GET_OS_CLASS = 0xEE6270;
+        ACTIVE_PATTERN_GET_BUILD = PATTERN_GET_BUILD_NEW;
+        ACTIVE_MASK_GET_BUILD = MASK_GET_BUILD_NEW;
+        ACTIVE_LEN_GET_BUILD = sizeof(PATTERN_GET_BUILD_NEW);
+        ACTIVE_RVA_GET_BUILD = 0xEE6440;
+        ACTIVE_PATTERN_SHOW_IMAGE = PATTERN_SHOW_IMAGE_NEW;
+        ACTIVE_MASK_SHOW_IMAGE = MASK_SHOW_IMAGE_NEW;
+        ACTIVE_LEN_SHOW_IMAGE = sizeof(PATTERN_SHOW_IMAGE_NEW);
+        ACTIVE_RVA_SHOW_IMAGE = 0x5E0DC0;
+        ACTIVE_PATTERN_DECIDE = PATTERN_DECIDE_SCREEN_UPDATER_NEW;
+        ACTIVE_MASK_DECIDE = MASK_DECIDE_SCREEN_UPDATER_NEW;
+        ACTIVE_LEN_DECIDE = sizeof(PATTERN_DECIDE_SCREEN_UPDATER_NEW);
+        ACTIVE_RVA_DECIDE = 0x84E020;
+        ACTIVE_PATTERN_LOCAL_TIMER = PATTERN_LOCAL_TIMER_NEW;
+        ACTIVE_MASK_LOCAL_TIMER = MASK_LOCAL_TIMER_NEW;
+        ACTIVE_LEN_LOCAL_TIMER = sizeof(PATTERN_LOCAL_TIMER_NEW);
+        ACTIVE_RVA_LOCAL_TIMER = 0x7A5090;
+        ACTIVE_PATTERN_SEND_CLOSE = PATTERN_SEND_CLOSE_NEW;
+        ACTIVE_MASK_SEND_CLOSE = MASK_SEND_CLOSE_NEW;
+        ACTIVE_LEN_SEND_CLOSE = sizeof(PATTERN_SEND_CLOSE_NEW);
+        ACTIVE_RVA_SEND_CLOSE = 0x79A450;
+        ACTIVE_OFF_CURRENT_MODE = 0x22c;
+        ACTIVE_OFF_DIRTY_FLAG = 0x0b1;
+        ACTIVE_OFF_SESSION_PRIVACY = 0x2ec;
+        ACTIVE_OFF_SESSION_URL = 0x400;
+        ACTIVE_OFF_SESSION_MD5 = 0x420;
+        ACTIVE_OFF_SCREEN_UPDATER = 0x158;
+        ACTIVE_OFF_BLOCK_INPUT = 0x271;
+        ACTIVE_OFF_UPDATER_URL = 0x340;
+        ACTIVE_OFF_UPDATER_MD5 = 0x360;
+    }
+    else
+    {
+        log_line("selected_sigset: old");
+        ACTIVE_PATTERN_GET_OS_CLASS = PATTERN_GET_OS_CLASS_OLD;
+        ACTIVE_MASK_GET_OS_CLASS = MASK_GET_OS_CLASS_OLD;
+        ACTIVE_LEN_GET_OS_CLASS = sizeof(PATTERN_GET_OS_CLASS_OLD);
+        ACTIVE_RVA_GET_OS_CLASS = 0xBD1340;
+        ACTIVE_PATTERN_GET_BUILD = PATTERN_GET_BUILD_OLD;
+        ACTIVE_MASK_GET_BUILD = MASK_GET_BUILD_OLD;
+        ACTIVE_LEN_GET_BUILD = sizeof(PATTERN_GET_BUILD_OLD);
+        ACTIVE_RVA_GET_BUILD = 0xBD1510;
+        ACTIVE_PATTERN_SHOW_IMAGE = PATTERN_SHOW_IMAGE_OLD;
+        ACTIVE_MASK_SHOW_IMAGE = MASK_SHOW_IMAGE_OLD;
+        ACTIVE_LEN_SHOW_IMAGE = sizeof(PATTERN_SHOW_IMAGE_OLD);
+        ACTIVE_RVA_SHOW_IMAGE = 0x46F030;
+        ACTIVE_PATTERN_DECIDE = PATTERN_DECIDE_SCREEN_UPDATER_OLD;
+        ACTIVE_MASK_DECIDE = MASK_DECIDE_SCREEN_UPDATER_OLD;
+        ACTIVE_LEN_DECIDE = sizeof(PATTERN_DECIDE_SCREEN_UPDATER_OLD);
+        ACTIVE_RVA_DECIDE = 0x68C470;
+        ACTIVE_PATTERN_LOCAL_TIMER = PATTERN_LOCAL_TIMER_OLD;
+        ACTIVE_MASK_LOCAL_TIMER = MASK_LOCAL_TIMER_OLD;
+        ACTIVE_LEN_LOCAL_TIMER = sizeof(PATTERN_LOCAL_TIMER_OLD);
+        ACTIVE_RVA_LOCAL_TIMER = 0x5F27F0;
+        ACTIVE_PATTERN_SEND_CLOSE = PATTERN_SEND_CLOSE_OLD;
+        ACTIVE_MASK_SEND_CLOSE = MASK_SEND_CLOSE_OLD;
+        ACTIVE_LEN_SEND_CLOSE = sizeof(PATTERN_SEND_CLOSE_OLD);
+        ACTIVE_RVA_SEND_CLOSE = 0x5EA7F0;
+        ACTIVE_OFF_CURRENT_MODE = 0x158;
+        ACTIVE_OFF_DIRTY_FLAG = 0x21;
+        ACTIVE_OFF_SESSION_PRIVACY = 0x2A0;
+        ACTIVE_OFF_SESSION_URL = 0x3B0;
+        ACTIVE_OFF_SESSION_MD5 = 0x3D0;
+        ACTIVE_OFF_SCREEN_UPDATER = 0x140;
+        ACTIVE_OFF_BLOCK_INPUT = 0x229;
+        ACTIVE_OFF_UPDATER_URL = 0x268;
+        ACTIVE_OFF_UPDATER_MD5 = 0x288;
+    }
+}
 
 static PBYTE resolve_target(MODULE_RANGE_T range, LPCSTR name, const BYTE* pattern, LPCSTR mask, SIZE_T length, DWORD fallback_rva)
 {
@@ -203,55 +435,13 @@ static VOID resolve_known_addresses_only(VOID)
     }
 
     log_ptr("main_base", range.base);
-    log_ptr("rva_get_os_class", resolve_target(range, "get_os_class", PATTERN_GET_OS_CLASS, MASK_GET_OS_CLASS, sizeof(PATTERN_GET_OS_CLASS), 0xBD1340));
-    log_ptr("rva_get_build", resolve_target(range, "get_build", PATTERN_GET_BUILD, MASK_GET_BUILD, sizeof(PATTERN_GET_BUILD), 0xBD1510));
-    log_ptr("rva_show_image", resolve_target(range, "show_image", PATTERN_SHOW_IMAGE, MASK_SHOW_IMAGE, sizeof(PATTERN_SHOW_IMAGE), 0x46F030));
-    log_ptr("rva_decide_screen_updater", resolve_target(range, "decide_screen_updater", PATTERN_DECIDE_SCREEN_UPDATER, MASK_DECIDE_SCREEN_UPDATER, sizeof(PATTERN_DECIDE_SCREEN_UPDATER), 0x68C470));
-    log_ptr("rva_local_timer", resolve_target(range, "local_timer", PATTERN_LOCAL_TIMER, MASK_LOCAL_TIMER, sizeof(PATTERN_LOCAL_TIMER), 0x5F27F0));
-    log_ptr("rva_send_close", resolve_target(range, "send_close", PATTERN_SEND_CLOSE, MASK_SEND_CLOSE, sizeof(PATTERN_SEND_CLOSE), 0x5EA7F0));
+    log_ptr("rva_get_os_class", resolve_target(range, "get_os_class", ACTIVE_PATTERN_GET_OS_CLASS, ACTIVE_MASK_GET_OS_CLASS, ACTIVE_LEN_GET_OS_CLASS, ACTIVE_RVA_GET_OS_CLASS));
+    log_ptr("rva_get_build", resolve_target(range, "get_build", ACTIVE_PATTERN_GET_BUILD, ACTIVE_MASK_GET_BUILD, ACTIVE_LEN_GET_BUILD, ACTIVE_RVA_GET_BUILD));
+    log_ptr("rva_show_image", resolve_target(range, "show_image", ACTIVE_PATTERN_SHOW_IMAGE, ACTIVE_MASK_SHOW_IMAGE, ACTIVE_LEN_SHOW_IMAGE, ACTIVE_RVA_SHOW_IMAGE));
+    log_ptr("rva_decide_screen_updater", resolve_target(range, "decide_screen_updater", ACTIVE_PATTERN_DECIDE, ACTIVE_MASK_DECIDE, ACTIVE_LEN_DECIDE, ACTIVE_RVA_DECIDE));
+    log_ptr("rva_local_timer", resolve_target(range, "local_timer", ACTIVE_PATTERN_LOCAL_TIMER, ACTIVE_MASK_LOCAL_TIMER, ACTIVE_LEN_LOCAL_TIMER, ACTIVE_RVA_LOCAL_TIMER));
+    log_ptr("rva_send_close", resolve_target(range, "send_close", ACTIVE_PATTERN_SEND_CLOSE, ACTIVE_MASK_SEND_CLOSE, ACTIVE_LEN_SEND_CLOSE, ACTIVE_RVA_SEND_CLOSE));
 }
-
-typedef struct INLINE_HOOK_T {
-    BYTE original[32];
-    PBYTE target;
-    SIZE_T overwrite;
-} INLINE_HOOK_T;
-
-
-typedef struct MSVC_STRING_SMALL_T {
-    union {
-        CHAR inline_buf[16];
-        CHAR* heap_ptr;
-    } storage;
-    ULONGLONG size;
-    ULONGLONG capacity;
-} MSVC_STRING_SMALL_T;
-
-static INT (__fastcall *g_original_get_os_class)(VOID) = NULL;
-static CHAR (__fastcall *g_original_get_build)(UINT* out_build) = NULL;
-static unsigned __int8 (__fastcall *g_original_show_image)(PVOID exec_obj, PVOID url, PVOID md5) = NULL;
-static CHAR (__fastcall *g_original_local_timer)(PVOID session, PVOID event_obj) = NULL;
-static VOID (__fastcall *g_original_send_close)(PVOID session) = NULL;
-static UINT (__fastcall *g_decide_screen_updater)(PVOID updater, INT state, PVOID url, PVOID md5) = NULL;
-
-static INLINE_HOOK_T g_build_hook = { 0 };
-static INLINE_HOOK_T g_os_class_hook = { 0 };
-static INLINE_HOOK_T g_show_image_hook = { 0 };
-static INLINE_HOOK_T g_local_timer_hook = { 0 };
-static INLINE_HOOK_T g_send_close_hook = { 0 };
-
-static HMODULE g_origin_module_handle = NULL;
-
-#define OFF_CURRENT_MODE 0x158
-#define OFF_DIRTY_FLAG 0x21
-#define OFF_SESSION_PRIVACY 0x2A0
-#define OFF_SESSION_URL 0x3B0
-#define OFF_SESSION_MD5 0x3D0
-#define OFF_SCREEN_UPDATER 0x140
-#define OFF_BLOCK_INPUT 0x229
-#define OFF_UPDATER_URL 0x268
-#define OFF_UPDATER_MD5 0x288
-
 
 static BOOL write_absolute_jump(PBYTE target, PVOID detour, SIZE_T overwrite, INLINE_HOOK_T* hook)
 {
@@ -292,19 +482,19 @@ static VOID write_short_string(PVOID address, LPCSTR text)
 static VOID seed_decision_object(PVOID obj, LPCSTR reason)
 {
     if (!obj) return;
-    *(UINT*)((BYTE*)obj + OFF_CURRENT_MODE) = 0;
-    *(BYTE*)((BYTE*)obj + OFF_DIRTY_FLAG) = 1;
-    write_short_string((BYTE*)obj + OFF_UPDATER_URL, "a");
-    write_short_string((BYTE*)obj + OFF_UPDATER_MD5, "b");
+    *(UINT*)((BYTE*)obj + ACTIVE_OFF_CURRENT_MODE) = 0;
+    *(BYTE*)((BYTE*)obj + ACTIVE_OFF_DIRTY_FLAG) = 1;
+    write_short_string((BYTE*)obj + ACTIVE_OFF_UPDATER_URL, "a");
+    write_short_string((BYTE*)obj + ACTIVE_OFF_UPDATER_MD5, "b");
     log_line(reason);
 }
 
 static VOID seed_local_session(PVOID session, LPCSTR reason)
 {
     if (!session) return;
-    *(UINT*)((BYTE*)session + OFF_SESSION_PRIVACY) = 1;
-    write_short_string((BYTE*)session + OFF_SESSION_URL, "a");
-    write_short_string((BYTE*)session + OFF_SESSION_MD5, "b");
+    *(UINT*)((BYTE*)session + ACTIVE_OFF_SESSION_PRIVACY) = 1;
+    write_short_string((BYTE*)session + ACTIVE_OFF_SESSION_URL, "a");
+    write_short_string((BYTE*)session + ACTIVE_OFF_SESSION_MD5, "b");
     log_line(reason);
 }
 
@@ -316,11 +506,11 @@ static VOID force_decision(PVOID updater, LPCSTR reason)
     result = g_decide_screen_updater(
         updater,
         1,
-        (BYTE*)updater + OFF_UPDATER_URL,
-        (BYTE*)updater + OFF_UPDATER_MD5);
+        (BYTE*)updater + ACTIVE_OFF_UPDATER_URL,
+        (BYTE*)updater + ACTIVE_OFF_UPDATER_MD5);
     {
         CHAR line[160] = { 0 };
-        wsprintfA(line, "force_decision:%s updater=%p result=%u currentMode=%u", reason, updater, result, *(UINT*)((BYTE*)updater + OFF_CURRENT_MODE));
+        wsprintfA(line, "force_decision:%s updater=%p result=%u currentMode=%u", reason, updater, result, *(UINT*)((BYTE*)updater + ACTIVE_OFF_CURRENT_MODE));
         log_line(line);
     }
 }
@@ -340,7 +530,7 @@ static CHAR __fastcall detour_local_timer(PVOID session, PVOID event_obj)
     seed_local_session(session, "seed_local_session: privacy=1 url=a md5=b");
     if (session)
     {
-        updater = *(PVOID*)((BYTE*)session + OFF_SCREEN_UPDATER);
+        updater = *(PVOID*)((BYTE*)session + ACTIVE_OFF_SCREEN_UPDATER);
         log_ptr("detour_local_timer updater", updater);
         force_decision(updater, "timer");
     }
@@ -354,8 +544,8 @@ static VOID __fastcall detour_send_close(PVOID session)
     log_ptr("detour_send_close session", session);
     if (session)
     {
-        *(UINT*)((BYTE*)session + OFF_SESSION_PRIVACY) = 1;
-        *(BYTE*)((BYTE*)session + OFF_BLOCK_INPUT) = 0;
+        *(UINT*)((BYTE*)session + ACTIVE_OFF_SESSION_PRIVACY) = 1;
+        *(BYTE*)((BYTE*)session + ACTIVE_OFF_BLOCK_INPUT) = 0;
     }
     if (g_original_send_close)
         g_original_send_close(session);
@@ -380,10 +570,10 @@ static BOOL is_show_process(VOID)
 static VOID install_privacy_hooks(VOID)
 {
     MODULE_RANGE_T range = get_main_module_range();
-    PBYTE show_target = resolve_target(range, "show_image", PATTERN_SHOW_IMAGE, MASK_SHOW_IMAGE, sizeof(PATTERN_SHOW_IMAGE), 0x46F030);
-    PBYTE timer_target = resolve_target(range, "local_timer", PATTERN_LOCAL_TIMER, MASK_LOCAL_TIMER, sizeof(PATTERN_LOCAL_TIMER), 0x5F27F0);
-    PBYTE close_target = resolve_target(range, "send_close", PATTERN_SEND_CLOSE, MASK_SEND_CLOSE, sizeof(PATTERN_SEND_CLOSE), 0x5EA7F0);
-    PBYTE decide_target = resolve_target(range, "decide_screen_updater", PATTERN_DECIDE_SCREEN_UPDATER, MASK_DECIDE_SCREEN_UPDATER, sizeof(PATTERN_DECIDE_SCREEN_UPDATER), 0x68C470);
+    PBYTE show_target = resolve_target(range, "show_image", ACTIVE_PATTERN_SHOW_IMAGE, ACTIVE_MASK_SHOW_IMAGE, ACTIVE_LEN_SHOW_IMAGE, ACTIVE_RVA_SHOW_IMAGE);
+    PBYTE timer_target = resolve_target(range, "local_timer", ACTIVE_PATTERN_LOCAL_TIMER, ACTIVE_MASK_LOCAL_TIMER, ACTIVE_LEN_LOCAL_TIMER, ACTIVE_RVA_LOCAL_TIMER);
+    PBYTE close_target = resolve_target(range, "send_close", ACTIVE_PATTERN_SEND_CLOSE, ACTIVE_MASK_SEND_CLOSE, ACTIVE_LEN_SEND_CLOSE, ACTIVE_RVA_SEND_CLOSE);
+    PBYTE decide_target = resolve_target(range, "decide_screen_updater", ACTIVE_PATTERN_DECIDE, ACTIVE_MASK_DECIDE, ACTIVE_LEN_DECIDE, ACTIVE_RVA_DECIDE);
 
     g_decide_screen_updater = (UINT (__fastcall *)(PVOID, INT, PVOID, PVOID))decide_target;
     log_ptr("privacy_show_target", show_target);
@@ -424,7 +614,7 @@ static CHAR __fastcall detour_get_build(UINT* out_build)
 static VOID install_stage1_build_hook(VOID)
 {
     MODULE_RANGE_T range = get_main_module_range();
-    PBYTE target = resolve_target(range, "get_build", PATTERN_GET_BUILD, MASK_GET_BUILD, sizeof(PATTERN_GET_BUILD), 0xBD1510);
+    PBYTE target = resolve_target(range, "get_build", ACTIVE_PATTERN_GET_BUILD, ACTIVE_MASK_GET_BUILD, ACTIVE_LEN_GET_BUILD, ACTIVE_RVA_GET_BUILD);
     log_ptr("stage1_build_target", target);
     if (!target) return;
     if (write_absolute_jump(target, detour_get_build, 16, &g_build_hook))
@@ -442,7 +632,7 @@ static INT __fastcall detour_get_os_class(VOID)
 static VOID install_stage1_os_class_hook(VOID)
 {
     MODULE_RANGE_T range = get_main_module_range();
-    PBYTE target = resolve_target(range, "get_os_class", PATTERN_GET_OS_CLASS, MASK_GET_OS_CLASS, sizeof(PATTERN_GET_OS_CLASS), 0xBD1340);
+    PBYTE target = resolve_target(range, "get_os_class", ACTIVE_PATTERN_GET_OS_CLASS, ACTIVE_MASK_GET_OS_CLASS, ACTIVE_LEN_GET_OS_CLASS, ACTIVE_RVA_GET_OS_CLASS);
     log_ptr("stage1_os_class_target", target);
     if (!target) return;
     if (write_absolute_jump(target, detour_get_os_class, 17, &g_os_class_hook))
@@ -543,8 +733,12 @@ DWORD WINAPI patch_thread_proc(LPVOID context)
     if (is_show_process())
     {
         log_line("patch_thread_proc: show process detected, displaying welcome banner");
-        MessageBoxA(NULL, "欢迎使用ToDesk 强制隐私屏插件", "ToDesk", MB_OK | MB_TOPMOST);
+        MessageBoxA(NULL, "Welcome to ToDesk Forced Privacy Screen", "ToDesk", MB_OK | MB_TOPMOST);
     }
+
+    g_host_version = query_host_version();
+    log_host_version(g_host_version);
+    init_active_signature_set();
 
     if (!is_video)
         Sleep(3000);
